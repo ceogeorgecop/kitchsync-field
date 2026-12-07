@@ -1,0 +1,2311 @@
+<!DOCTYPE html>
+<html lang="th" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#064e3b" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="KS Field" />
+  <title>KitchSync Field Capture</title>
+
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+
+  <!-- Tailwind CSS CDN (No build step) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            bgdark: '#0b1411',
+            surface: '#111f1a',
+            emeraldDeep: '#064e3b',
+            emeraldBright: '#10b981',
+            scanBlue: '#38bdf8'
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- Dexie.js for Offline IndexedDB -->
+  <script src="https://unpkg.com/dexie@3.2.4/dist/dexie.js"></script>
+  <!-- JSZip for Offline Batch .zip Export -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <!-- ZXing Fallback for Barcode Scanning -->
+  <script defer src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
+
+  <style>
+    :root {
+      --bg-dark: #0b1411;
+      --emerald-deep: #064e3b;
+      --emerald-bright: #10b981;
+      --scan-blue: #38bdf8;
+      --safe-top: env(safe-area-inset-top, 0px);
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      width: 100%;
+      background-color: var(--bg-dark);
+      color: #ecfdf5;
+      overflow: hidden;
+      overscroll-behavior: none;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Thai", sans-serif;
+    }
+
+    .safe-top {
+      padding-top: calc(var(--safe-top) + 0.5rem);
+    }
+
+    .safe-bottom {
+      padding-bottom: calc(var(--safe-bottom) + 0.65rem);
+    }
+
+    /* Scanning laser animation */
+    @keyframes scanLaser {
+      0%, 100% { transform: translateY(-48px); opacity: 0.45; }
+      50% { transform: translateY(48px); opacity: 1; }
+    }
+    .scan-laser {
+      animation: scanLaser 2s ease-in-out infinite;
+    }
+
+    /* Shutter flash effect */
+    @keyframes shutterFlash {
+      0% { opacity: 0.72; }
+      100% { opacity: 0; }
+    }
+    .flash-active {
+      animation: shutterFlash 220ms ease-out forwards;
+    }
+
+    /* Ring segment transitions and pulse */
+    .ring-segment {
+      transition: stroke 220ms ease, opacity 220ms ease, filter 220ms ease;
+    }
+    @keyframes segmentPulse {
+      0%, 100% { opacity: 0.45; }
+      50% { opacity: 1; }
+    }
+    .ring-pulse {
+      animation: segmentPulse 1.4s ease-in-out infinite;
+    }
+
+    /* Custom subtle scrollbar for modals/drawers */
+    .thin-scroll::-webkit-scrollbar {
+      width: 5px;
+      height: 5px;
+    }
+    .thin-scroll::-webkit-scrollbar-track {
+      background: #0b1411;
+    }
+    .thin-scroll::-webkit-scrollbar-thumb {
+      background: #1f3a30;
+      border-radius: 999px;
+    }
+  </style>
+</head>
+<body class="bg-[#0b1411] text-emerald-50 flex flex-col h-[100dvh] w-full overflow-hidden">
+
+  <!-- ==================== FULLSCREEN CAMERA LAYER ==================== -->
+  <div id="cameraContainer" class="relative flex-1 w-full h-full bg-[#0b1411] overflow-hidden">
+    <!-- Live Video Stream (Single Camera Session) -->
+    <video
+      id="cameraVideo"
+      autoplay
+      playsinline
+      muted
+      class="absolute inset-0 w-full h-full object-cover bg-[#0b1411]"
+    ></video>
+
+    <!-- Subtle Dark Vignette for Supermarket Glare Control -->
+    <div class="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#0b1411]/85 via-transparent to-[#0b1411]/95"></div>
+
+    <!-- Shutter Flash Overlay -->
+    <div id="shutterFlash" class="pointer-events-none absolute inset-0 bg-white opacity-0 z-20"></div>
+
+    <!-- ==================== TOP HEADER ==================== -->
+    <header class="absolute top-0 inset-x-0 z-30 safe-top px-3.5 pb-2.5 bg-gradient-to-b from-[#0b1411]/95 via-[#0b1411]/80 to-transparent">
+      <div class="flex items-center justify-between gap-2">
+        <!-- Brand Logo & Title -->
+        <div class="flex items-center gap-2 min-w-0">
+          <div class="w-8 h-8 rounded-xl bg-[#064e3b] border border-emerald-500/40 flex items-center justify-center shrink-0 shadow-md">
+            <svg class="w-5 h-5 text-emerald-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+              <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+              <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+              <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+              <path d="M7 12h10" stroke="#38bdf8" />
+            </svg>
+          </div>
+          <div class="min-w-0">
+            <div class="flex items-center gap-1.5">
+              <h1 class="text-sm font-bold tracking-tight text-emerald-50 truncate">KitchSync Field</h1>
+              <span id="scannerEngineBadge" class="text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-950/90 border border-emerald-700/50 text-emerald-300">READY</span>
+            </div>
+            <p id="catalogStatusText" class="text-[10px] text-emerald-300/70 truncate">กำลังเชื่อมคลังกลาง...</p>
+          </div>
+        </div>
+
+        <!-- Header Action Buttons: Manual Input, Torch, Sound -->
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button
+            id="btnManualBarcode"
+            type="button"
+            title="กรอกเลขบาร์โค้ดเอง"
+            class="h-9 px-2.5 rounded-xl bg-[#111f1a]/90 border border-emerald-800/70 text-emerald-200 hover:bg-[#064e3b] active:scale-95 transition flex items-center gap-1 text-xs font-medium"
+          >
+            <svg class="w-4 h-4 text-sky-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="4" width="20" height="16" rx="2" />
+              <path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10" />
+            </svg>
+            <span class="hidden xs:inline sm:inline">กรอกเอง</span>
+          </button>
+
+          <button
+            id="btnTorch"
+            type="button"
+            aria-label="เปิด/ปิดไฟฉาย"
+            title="ไฟฉาย (Torch)"
+            class="w-9 h-9 rounded-xl bg-[#111f1a]/90 border border-emerald-800/70 text-emerald-200 hover:bg-[#064e3b] active:scale-95 transition flex items-center justify-center"
+          >
+            <svg id="iconTorch" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+            </svg>
+          </button>
+
+          <button
+            id="btnSound"
+            type="button"
+            aria-label="เปิด/ปิดเสียงติ๊ด"
+            title="เสียงติ๊ด"
+            class="w-9 h-9 rounded-xl bg-[#064e3b] border border-emerald-500/60 text-emerald-200 active:scale-95 transition flex items-center justify-center"
+          >
+            <svg id="iconSoundOn" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+            </svg>
+            <svg id="iconSoundOff" class="w-4 h-4 hidden text-rose-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+              <line x1="23" y1="9" x2="17" y2="15" />
+              <line x1="17" y1="9" x2="23" y2="15" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- 6-Slot Horizontal Step Progress Bar -->
+      <div class="mt-2.5">
+        <div class="grid grid-cols-6 gap-1.5" id="topStepBar" aria-label="ความคืบหน้า 6 ขั้นตอน">
+          <!-- Slot 1: Blue (Scan Barcode) -->
+          <div id="topStep1" class="h-2 rounded-full bg-sky-400/90 shadow-[0_0_8px_rgba(56,189,248,0.65)] transition-all duration-200"></div>
+          <!-- Slots 2-6: Green (Photos 1-5) -->
+          <div id="topStep2" class="h-2 rounded-full bg-emerald-950/90 border border-emerald-800/40 transition-all duration-200"></div>
+          <div id="topStep3" class="h-2 rounded-full bg-emerald-950/90 border border-emerald-800/40 transition-all duration-200"></div>
+          <div id="topStep4" class="h-2 rounded-full bg-emerald-950/90 border border-emerald-800/40 transition-all duration-200"></div>
+          <div id="topStep5" class="h-2 rounded-full bg-emerald-950/90 border border-emerald-800/40 transition-all duration-200"></div>
+          <div id="topStep6" class="h-2 rounded-full bg-emerald-950/90 border border-emerald-800/40 transition-all duration-200"></div>
+        </div>
+        <div class="mt-1.5 flex items-center justify-between text-xs">
+          <span id="stepStatusText" class="font-semibold text-sky-300 tracking-wide">Step 1/6: สแกนบาร์โค้ด</span>
+          <span id="stepHintText" class="text-[11px] text-emerald-200/70">เล็งบาร์โค้ดให้อยู่ในกรอบ</span>
+        </div>
+      </div>
+
+      <!-- Duplicate Warning Banner (Hidden by default) -->
+      <div
+        id="duplicateBanner"
+        class="hidden mt-2.5 p-2.5 rounded-xl bg-amber-950/95 border border-amber-500/70 shadow-lg backdrop-blur-md"
+      >
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <div class="flex items-center gap-1.5 text-amber-300 font-bold text-xs">
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                <line x1="12" y1="9" x2="12" y2="13" />
+                <line x1="12" y1="17" x2="12.01" y2="17" />
+              </svg>
+              <span id="duplicateTitle">มีในคลังแล้ว</span>
+            </div>
+            <p id="duplicateDetail" class="text-[11px] text-amber-100/85 mt-0.5 truncate"></p>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button
+              id="btnDupSkip"
+              type="button"
+              class="px-3 py-1.5 rounded-lg bg-[#0b1411] border border-amber-500/50 text-amber-200 text-xs font-semibold active:scale-95 transition"
+            >
+              ข้าม
+            </button>
+            <button
+              id="btnDupOverwrite"
+              type="button"
+              class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold shadow active:scale-95 transition"
+            >
+              ถ่ายทับ
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- ==================== CENTER VIEWFINDER / RETICLE ==================== -->
+    <div id="reticleWrapper" class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6 pb-20 pt-24">
+      <div
+        id="reticleBox"
+        class="relative w-72 h-44 sm:w-80 sm:h-48 rounded-2xl transition-all duration-300 flex items-center justify-center"
+      >
+        <!-- Corner Brackets -->
+        <span id="cornerTL" class="absolute top-0 left-0 w-7 h-7 border-t-[3px] border-l-[3px] border-sky-400 rounded-tl-xl transition-colors"></span>
+        <span id="cornerTR" class="absolute top-0 right-0 w-7 h-7 border-t-[3px] border-r-[3px] border-sky-400 rounded-tr-xl transition-colors"></span>
+        <span id="cornerBL" class="absolute bottom-0 left-0 w-7 h-7 border-b-[3px] border-l-[3px] border-sky-400 rounded-bl-xl transition-colors"></span>
+        <span id="cornerBR" class="absolute bottom-0 right-0 w-7 h-7 border-b-[3px] border-r-[3px] border-sky-400 rounded-br-xl transition-colors"></span>
+
+        <!-- Scan Laser Line (Visible in Step 1) -->
+        <div id="scanLaser" class="scan-laser w-[88%] h-[2px] bg-gradient-to-r from-transparent via-sky-400 to-transparent shadow-[0_0_12px_#38bdf8]"></div>
+
+        <!-- Center Crosshair (Visible in Steps 2-6) -->
+        <div id="photoCrosshair" class="hidden w-6 h-6 relative opacity-75">
+          <span class="absolute top-1/2 left-0 right-0 h-[1.5px] bg-emerald-400 -translate-y-1/2"></span>
+          <span class="absolute left-1/2 top-0 bottom-0 w-[1.5px] bg-emerald-400 -translate-x-1/2"></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== STANDBY / CAMERA STOPPED OVERLAY ==================== -->
+    <div
+      id="standbyOverlay"
+      class="hidden absolute inset-0 z-25 bg-[#0b1411]/96 backdrop-blur-md flex flex-col items-center justify-center px-6 text-center"
+    >
+      <div class="w-20 h-20 rounded-3xl bg-[#064e3b]/60 border border-emerald-500/40 flex items-center justify-center mb-4 shadow-xl">
+        <svg class="w-10 h-10 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+          <circle cx="12" cy="13" r="4" />
+        </svg>
+      </div>
+      <h2 id="standbyTitle" class="text-xl font-bold text-emerald-50">พักกล้องแล้ว (โหมดสรุปคิว)</h2>
+      <p id="standbySubtitle" class="text-sm text-emerald-200/75 mt-1.5 max-w-xs">
+        หยุดสตรีมกล้องเพื่อประหยัดแบตเตอรี่ คุณสามารถเปิดดูคิวหรือกดเปิดกล้องเพื่อสแกนต่อได้ทันที
+      </p>
+
+      <div class="mt-5 px-4 py-3 rounded-2xl bg-[#111f1a] border border-emerald-800/60 w-full max-w-xs">
+        <div class="text-xs text-emerald-300/80">รายการรอซิงก์ในเครื่อง (IndexedDB)</div>
+        <div id="standbyQueueCount" class="text-2xl font-extrabold text-emerald-400 mt-0.5">0 ชิ้น</div>
+      </div>
+
+      <div class="mt-6 flex flex-col gap-2.5 w-full max-w-xs">
+        <button
+          id="btnResumeCamera"
+          type="button"
+          class="w-full py-3.5 px-5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-[#052e16] font-bold text-base shadow-lg shadow-emerald-900/50 active:scale-[0.98] transition flex items-center justify-center gap-2"
+        >
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <polygon points="5 3 19 12 5 21 5 3" />
+          </svg>
+          <span>เปิดกล้องสแกนต่อ</span>
+        </button>
+        <button
+          id="btnStandbyOpenQueue"
+          type="button"
+          class="w-full py-3 px-5 rounded-2xl bg-[#111f1a] border border-emerald-700/60 text-emerald-200 font-semibold text-sm active:scale-[0.98] transition"
+        >
+          ดูรายการคิวทั้งหมด
+        </button>
+      </div>
+    </div>
+
+    <!-- ==================== BOTTOM CONTROL AREA ==================== -->
+    <div class="absolute bottom-0 inset-x-0 z-30 safe-bottom px-4 pt-3 bg-gradient-to-t from-[#0b1411] via-[#0b1411]/92 to-transparent">
+      <!-- Scanned Barcode Badge (Above Controls) -->
+      <div class="flex justify-center mb-3 min-h-[30px]">
+        <div
+          id="barcodeBadge"
+          class="hidden inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-[#064e3b]/90 border border-sky-400/60 shadow-lg backdrop-blur-md"
+        >
+          <span class="w-2 h-2 rounded-full bg-sky-400 animate-pulse"></span>
+          <span id="barcodeBadgeText" class="font-mono text-sm font-bold tracking-wider text-sky-100"></span>
+          <button
+            id="btnClearBarcode"
+            type="button"
+            title="สแกนบาร์โค้ดใหม่"
+            class="ml-0.5 w-5 h-5 rounded-full bg-[#0b1411]/70 text-emerald-200 hover:text-white flex items-center justify-center text-xs"
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+
+      <!-- Main 3-Column Bottom Control Bar -->
+      <div class="grid grid-cols-3 items-center max-w-md mx-auto">
+        <!-- LEFT: Next → (1x Save & Next / 2x Exit within 500ms) -->
+        <div class="flex flex-col items-center justify-center">
+          <button
+            id="btnNext"
+            type="button"
+            class="w-[84px] h-[54px] rounded-2xl bg-[#111f1a]/95 border border-emerald-600/70 hover:bg-[#064e3b] active:scale-95 transition flex flex-col items-center justify-center shadow-lg"
+          >
+            <span class="text-sm font-bold text-emerald-100 leading-tight">Next →</span>
+            <span class="text-[10px] font-medium text-emerald-400/80 leading-tight mt-0.5">2x Exit</span>
+          </button>
+        </div>
+
+        <!-- CENTER: Large Circular Shutter Button + 6-Segment SVG Ring -->
+        <div class="flex items-center justify-center">
+          <div class="relative w-[108px] h-[108px] flex items-center justify-center">
+            <!-- 6-Segment SVG Ring:
+                 Segment 1 (Blue #38bdf8): 0°-60° clockwise from 12 o'clock (centered at 1 o'clock)
+                 Segments 2-6 (Green #10b981): 60°-120°, 120°-180°, 180°-240°, 240°-300°, 300°-360° -->
+            <svg
+              id="shutterRingSvg"
+              viewBox="0 0 120 120"
+              class="absolute inset-0 w-full h-full pointer-events-none"
+              aria-hidden="true"
+            >
+              <!-- Segment 1: 0° - 60° (1 o'clock, Blue #38bdf8) -->
+              <path
+                id="ringSeg1"
+                data-segment="1"
+                d="M 63.63 8.13 A 52 52 0 0 1 103.11 30.92"
+                fill="none"
+                stroke="#38bdf8"
+                stroke-width="6.5"
+                stroke-linecap="round"
+                class="ring-segment ring-pulse"
+              />
+              <!-- Segment 2: 60° - 120° (3 o'clock, Green #10b981) -->
+              <path
+                id="ringSeg2"
+                data-segment="2"
+                d="M 106.74 37.20 A 52 52 0 0 1 106.74 82.80"
+                fill="none"
+                stroke="#22342d"
+                stroke-width="6.5"
+                stroke-linecap="round"
+                class="ring-segment"
+              />
+              <!-- Segment 3: 120° - 180° (5 o'clock, Green #10b981) -->
+              <path
+                id="ringSeg3"
+                data-segment="3"
+                d="M 103.11 89.08 A 52 52 0 0 1 63.63 111.87"
+                fill="none"
+                stroke="#22342d"
+                stroke-width="6.5"
+                stroke-linecap="round"
+                class="ring-segment"
+              />
+              <!-- Segment 4: 180° - 240° (7 o'clock, Green #10b981) -->
+              <path
+                id="ringSeg4"
+                data-segment="4"
+                d="M 56.37 111.87 A 52 52 0 0 1 16.89 89.08"
+                fill="none"
+                stroke="#22342d"
+                stroke-width="6.5"
+                stroke-linecap="round"
+                class="ring-segment"
+              />
+              <!-- Segment 5: 240° - 300° (9 o'clock, Green #10b981) -->
+              <path
+                id="ringSeg5"
+                data-segment="5"
+                d="M 13.26 82.80 A 52 52 0 0 1 13.26 37.20"
+                fill="none"
+                stroke="#22342d"
+                stroke-width="6.5"
+                stroke-linecap="round"
+                class="ring-segment"
+              />
+              <!-- Segment 6: 300° - 360° (11 o'clock, Green #10b981) -->
+              <path
+                id="ringSeg6"
+                data-segment="6"
+                d="M 16.89 30.92 A 52 52 0 0 1 56.37 8.13"
+                fill="none"
+                stroke="#22342d"
+                stroke-width="6.5"
+                stroke-linecap="round"
+                class="ring-segment"
+              />
+            </svg>
+
+            <!-- Inner Circular Shutter Button -->
+            <button
+              id="btnShutter"
+              type="button"
+              aria-label="ถ่ายรูป"
+              class="relative w-[76px] h-[76px] rounded-full bg-emerald-50 border-4 border-[#0b1411] shadow-[0_0_24px_rgba(16,185,129,0.28)] active:scale-90 transition-transform flex flex-col items-center justify-center"
+            >
+              <span id="shutterInnerDot" class="w-12 h-12 rounded-full bg-sky-400/20 border-2 border-sky-400 flex items-center justify-center transition-colors">
+                <svg id="shutterIconScan" class="w-6 h-6 text-sky-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2" />
+                  <line x1="7" y1="12" x2="17" y2="12" />
+                </svg>
+                <span id="shutterPhotoCounter" class="hidden text-base font-extrabold text-[#064e3b]">1/5</span>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <!-- RIGHT: Album Button + Current Item Photo Count Badge -->
+        <div class="flex flex-col items-center justify-center">
+          <button
+            id="btnAlbum"
+            type="button"
+            aria-label="ดูรูปที่ถ่ายในชิ้นปัจจุบัน"
+            class="relative w-[60px] h-[54px] rounded-2xl bg-[#111f1a]/95 border border-emerald-800/80 hover:bg-[#064e3b] active:scale-95 transition flex items-center justify-center shadow-lg overflow-visible"
+          >
+            <img
+              id="albumThumbPreview"
+              alt="ตัวอย่างรูป"
+              class="hidden w-full h-full object-cover rounded-2xl opacity-90"
+            />
+            <svg id="albumIconPlaceholder" class="w-6 h-6 text-emerald-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+              <circle cx="8.5" cy="8.5" r="1.5" />
+              <polyline points="21 15 16 10 5 21" />
+            </svg>
+            <!-- Photo Count Badge -->
+            <span
+              id="albumCountBadge"
+              class="absolute -top-2 -right-2 min-w-[22px] h-[22px] px-1.5 rounded-full bg-emerald-500 text-[#052e16] text-xs font-extrabold flex items-center justify-center border-2 border-[#0b1411] shadow"
+            >
+              0
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Bottom-most Pill Bar: Ready to Sync: X -->
+      <div class="mt-3 flex justify-center">
+        <button
+          id="btnQueuePill"
+          type="button"
+          class="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-[#064e3b]/85 border border-emerald-500/45 text-emerald-100 text-xs font-semibold shadow-md active:scale-95 transition"
+        >
+          <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+          <span>Ready to Sync: <strong id="queueCountText" class="text-emerald-300 font-extrabold">0</strong></span>
+          <svg class="w-3.5 h-3.5 text-emerald-300/80" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+            <polyline points="18 15 12 9 6 15" />
+          </svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== TOAST NOTIFICATION ==================== -->
+  <div
+    id="toastContainer"
+    class="pointer-events-none fixed top-28 inset-x-4 z-50 flex justify-center transition-all duration-200 opacity-0 -translate-y-2"
+  >
+    <div
+      id="toastBox"
+      class="px-4 py-2.5 rounded-2xl bg-[#064e3b]/95 border border-emerald-400/60 text-emerald-50 text-sm font-semibold shadow-2xl backdrop-blur-md text-center max-w-sm"
+    ></div>
+  </div>
+
+  <!-- ==================== MODAL: CURRENT ITEM ALBUM ==================== -->
+  <div
+    id="albumModal"
+    class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+  >
+    <div class="w-full max-w-md max-h-[85dvh] rounded-3xl bg-[#111f1a] border border-emerald-800/70 shadow-2xl flex flex-col overflow-hidden">
+      <div class="px-4 py-3.5 border-b border-emerald-900/80 flex items-center justify-between">
+        <div>
+          <h3 class="text-base font-bold text-emerald-50">รูปภาพชิ้นปัจจุบัน</h3>
+          <p id="albumModalSubtitle" class="text-xs text-emerald-300/75 font-mono">ยังไม่ได้สแกนบาร์โค้ด</p>
+        </div>
+        <button
+          id="btnCloseAlbumModal"
+          type="button"
+          class="w-8 h-8 rounded-full bg-[#0b1411] text-emerald-200 hover:text-white flex items-center justify-center"
+        >
+          ✕
+        </button>
+      </div>
+
+      <div id="albumModalContent" class="p-4 overflow-y-auto thin-scroll space-y-4">
+        <!-- Populated dynamically -->
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: MANUAL BARCODE INPUT ==================== -->
+  <div
+    id="manualModal"
+    class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+  >
+    <div class="w-full max-w-sm rounded-3xl bg-[#111f1a] border border-emerald-800/70 shadow-2xl p-5">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="text-base font-bold text-emerald-50">กรอกเลขบาร์โค้ดเอง</h3>
+        <button
+          id="btnCloseManualModal"
+          type="button"
+          class="w-8 h-8 rounded-full bg-[#0b1411] text-emerald-200 flex items-center justify-center"
+        >
+          ✕
+        </button>
+      </div>
+      <p class="text-xs text-emerald-300/75 mb-3">ใช้เมื่อฉลากบาร์โค้ดยับหรือสแกนไม่ติด ระบบจะจับภาพเฟรมกล้องปัจจุบันคู่กันไว้ให้</p>
+      <form id="manualBarcodeForm" class="space-y-3">
+        <input
+          id="manualBarcodeInput"
+          type="text"
+          inputmode="numeric"
+          autocomplete="off"
+          placeholder="เช่น 8851234567890"
+          class="w-full px-3.5 py-3 rounded-xl bg-[#0b1411] border border-emerald-700/70 text-emerald-50 font-mono text-base tracking-wider focus:outline-none focus:border-sky-400"
+          required
+        />
+        <div class="flex gap-2">
+          <button
+            id="btnCancelManual"
+            type="button"
+            class="flex-1 py-2.5 rounded-xl bg-[#0b1411] border border-emerald-800/70 text-emerald-200 text-sm font-semibold"
+          >
+            ยกเลิก
+          </button>
+          <button
+            type="submit"
+            class="flex-1 py-2.5 rounded-xl bg-sky-500 text-slate-950 text-sm font-bold shadow"
+          >
+            ยืนยันบาร์โค้ด
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== DRAWER: READY TO SYNC QUEUE ==================== -->
+  <div
+    id="queueDrawerBackdrop"
+    class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end justify-center"
+  >
+    <div class="w-full max-w-lg max-h-[90dvh] rounded-t-3xl bg-[#111f1a] border-t border-x border-emerald-700/60 shadow-2xl flex flex-col overflow-hidden safe-bottom">
+      <!-- Handle -->
+      <div class="pt-2.5 pb-1 flex justify-center shrink-0">
+        <div class="w-10 h-1 rounded-full bg-emerald-700/70"></div>
+      </div>
+
+      <!-- Drawer Header -->
+      <div class="px-4 py-2 border-b border-emerald-900/80 flex items-center justify-between shrink-0">
+        <div>
+          <h3 class="text-base font-bold text-emerald-50">Ready to Sync (IndexedDB)</h3>
+          <p id="drawerSummaryText" class="text-xs text-emerald-300/75">0 ชิ้น • 0 รูป</p>
+        </div>
+        <button
+          id="btnCloseQueueDrawer"
+          type="button"
+          class="w-8 h-8 rounded-full bg-[#0b1411] text-emerald-200 hover:text-white flex items-center justify-center"
+        >
+          ✕
+        </button>
+      </div>
+
+      <!-- Top Summary Stats Grid -->
+      <div class="px-3.5 pt-3 pb-2 shrink-0">
+        <div class="grid grid-cols-3 gap-2">
+          <div class="rounded-xl bg-[#0b1411] border border-emerald-900/80 px-2.5 py-2 text-center">
+            <div class="text-[10px] text-emerald-300/70">จำนวนชิ้นทั้งหมด</div>
+            <div id="statTotalItems" class="text-base font-extrabold text-emerald-50 mt-0.5">0</div>
+          </div>
+          <div class="rounded-xl bg-[#0b1411] border border-emerald-900/80 px-2.5 py-2 text-center">
+            <div class="text-[10px] text-emerald-300/70">จำนวนรูปทั้งหมด</div>
+            <div id="statTotalPhotos" class="text-base font-extrabold text-sky-300 mt-0.5">0</div>
+          </div>
+          <div class="rounded-xl bg-[#0b1411] border border-emerald-900/80 px-2.5 py-2 text-center">
+            <div class="text-[10px] text-emerald-300/70">รอส่ง / ส่งออกแล้ว</div>
+            <div class="text-xs font-bold mt-1 flex items-center justify-center gap-1.5">
+              <span id="statPendingCount" class="text-amber-300">0</span>
+              <span class="text-emerald-700">/</span>
+              <span id="statExportedCount" class="text-emerald-400">0</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Queue Cards List -->
+      <div id="queueListContainer" class="px-3.5 py-2 overflow-y-auto thin-scroll space-y-2.5 flex-1 min-h-[120px]">
+        <!-- Populated dynamically -->
+      </div>
+
+      <!-- Action Footer: Export .zip, Sync Bridge, Cleanup -->
+      <div class="px-3.5 pt-2.5 pb-1.5 border-t border-emerald-900/80 bg-[#0d1915] space-y-2.5 shrink-0">
+        <!-- Export Mode Checkbox + Primary Export .zip Button -->
+        <div class="space-y-1.5">
+          <label class="inline-flex items-center gap-2 text-xs text-emerald-200/85 cursor-pointer select-none">
+            <input
+              id="chkExportAll"
+              type="checkbox"
+              class="w-4 h-4 rounded accent-emerald-500 bg-[#0b1411] border-emerald-700"
+            />
+            <span>Export ทั้งหมด (รวมรายการที่ส่งออกแล้ว)</span>
+          </label>
+          <button
+            id="btnExportZip"
+            type="button"
+            class="w-full py-3 px-4 rounded-2xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-45 disabled:cursor-not-allowed text-[#052e16] font-extrabold text-sm shadow-lg shadow-emerald-950/60 active:scale-[0.98] transition flex items-center justify-center gap-2"
+          >
+            <span>📦 Export .zip เข้า Studio</span>
+          </button>
+        </div>
+
+        <!-- Secondary: Sync Bridge (Advanced) -->
+        <details id="syncBridgeDetails" class="rounded-xl bg-[#0b1411] border border-emerald-900/80 overflow-hidden">
+          <summary class="px-3 py-2 text-xs font-semibold text-emerald-200/90 cursor-pointer flex items-center justify-between list-none">
+            <span>🚀 ส่งตรง Sync Bridge (ขั้นสูง)</span>
+            <span class="text-[10px] text-emerald-400/70">ตั้งค่า / ส่ง</span>
+          </summary>
+          <div class="px-3 pb-3 pt-1.5 border-t border-emerald-900/60 space-y-2">
+            <div>
+              <label for="inputBridgeUrl" class="block text-[10px] text-emerald-300/75 mb-1">Sync Bridge URL (POST /api/field-queue)</label>
+              <input
+                id="inputBridgeUrl"
+                type="url"
+                placeholder="http://127.0.0.1:3999"
+                class="w-full px-2.5 py-2 rounded-lg bg-[#111f1a] border border-emerald-800/80 text-emerald-100 font-mono text-xs focus:outline-none focus:border-sky-400"
+              />
+            </div>
+            <button
+              id="btnSyncBridge"
+              type="button"
+              class="w-full py-2.5 px-3 rounded-xl bg-sky-500/90 hover:bg-sky-400 disabled:opacity-45 text-slate-950 font-bold text-xs shadow active:scale-[0.98] transition"
+            >
+              🚀 ส่งตรง Sync Bridge (ขั้นสูง)
+            </button>
+          </div>
+        </details>
+
+        <!-- Queue Cleanup Buttons -->
+        <div class="grid grid-cols-2 gap-2 pt-0.5">
+          <button
+            id="btnClearExported"
+            type="button"
+            class="py-2 px-2.5 rounded-xl bg-[#0b1411] border border-emerald-800/75 text-emerald-200 text-xs font-semibold hover:bg-emerald-950/60 active:scale-95 transition"
+          >
+            🧹 ล้างรายการที่ Export แล้ว
+          </button>
+          <button
+            id="btnClearAllQueue"
+            type="button"
+            class="py-2 px-2.5 rounded-xl bg-rose-950/70 border border-rose-500/40 text-rose-200 text-xs font-semibold hover:bg-rose-900/60 active:scale-95 transition"
+          >
+            🗑️ ล้างคิวทั้งหมด
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: CONFIRM DIALOG ==================== -->
+  <div
+    id="confirmModal"
+    class="hidden fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+  >
+    <div class="w-full max-w-xs rounded-3xl bg-[#111f1a] border border-emerald-800/80 shadow-2xl p-5">
+      <h3 id="confirmModalTitle" class="text-base font-bold text-emerald-50">ยืนยันการลบ</h3>
+      <p id="confirmModalMessage" class="text-xs text-emerald-200/80 mt-2 leading-relaxed"></p>
+      <div class="mt-4 flex gap-2">
+        <button
+          id="btnConfirmCancel"
+          type="button"
+          class="flex-1 py-2.5 rounded-xl bg-[#0b1411] border border-emerald-800/70 text-emerald-200 text-xs font-semibold"
+        >
+          ยกเลิก
+        </button>
+        <button
+          id="btnConfirmOk"
+          type="button"
+          class="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow"
+        >
+          ยืนยันลบ
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Offscreen Canvas for Frame Capture & Resizing -->
+  <canvas id="captureCanvas" class="hidden"></canvas>
+
+  <script>
+    (() => {
+      'use strict';
+
+      // =========================================================================
+      // CONSTANTS & CONFIG
+      // =========================================================================
+      const CATALOG_URL = 'https://ceogeorgecop.github.io/kitchsync-data/data/barcodes.json';
+      const CATALOG_CACHE_KEY = 'kitchsync_catalog_cache_v1';
+      const CATALOG_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+      const SOUND_PREF_KEY = 'kitchsync_sound_enabled';
+      const BRIDGE_URL_KEY = 'kitchsync_bridge_url';
+      const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:3999';
+      const MAX_PHOTOS = 5;
+      const MAX_IMAGE_EDGE = 1080;
+      const JPEG_QUALITY = 0.85;
+      const DOUBLE_TAP_WINDOW_MS = 500;
+      const SUPPORTED_FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'];
+
+      // =========================================================================
+      // DEXIE.JS OFFLINE DATABASE
+      // =========================================================================
+      const db = new Dexie('KitchSyncFieldDB');
+      db.version(1).stores({
+        queue: '++id, barcode, createdAt, status'
+      });
+
+      // =========================================================================
+      // APPLICATION STATE
+      // =========================================================================
+      const state = {
+        barcode: null,
+        barcodeImage: null,
+        photos: [],
+        pendingDuplicate: null,
+        cameraActive: false,
+        stream: null,
+        videoTrack: null,
+        torchOn: false,
+        torchSupported: false,
+        soundEnabled: localStorage.getItem(SOUND_PREF_KEY) !== 'false',
+        scannerMode: 'none', // 'native' | 'zxing' | 'none'
+        nativeDetector: null,
+        zxingReader: null,
+        scanTimerId: null,
+        isScanningFrame: false,
+        skipCooldown: { code: '', until: 0 },
+        catalogMap: new Map(), // barcode -> product name or true
+        queueCount: 0,
+        pendingCount: 0,
+        exportedCount: 0,
+        isExporting: false,
+        pendingConfirmAction: null,
+        nextTapTimer: null,
+        lastNextTapTime: 0,
+        audioCtx: null,
+        toastTimer: null
+      };
+
+      // =========================================================================
+      // DOM ELEMENTS
+      // =========================================================================
+      const el = {
+        video: document.getElementById('cameraVideo'),
+        canvas: document.getElementById('captureCanvas'),
+        shutterFlash: document.getElementById('shutterFlash'),
+        scannerEngineBadge: document.getElementById('scannerEngineBadge'),
+        catalogStatusText: document.getElementById('catalogStatusText'),
+        btnManualBarcode: document.getElementById('btnManualBarcode'),
+        btnTorch: document.getElementById('btnTorch'),
+        btnSound: document.getElementById('btnSound'),
+        iconSoundOn: document.getElementById('iconSoundOn'),
+        iconSoundOff: document.getElementById('iconSoundOff'),
+        topSteps: [1, 2, 3, 4, 5, 6].map((i) => document.getElementById(`topStep${i}`)),
+        ringSegs: [1, 2, 3, 4, 5, 6].map((i) => document.getElementById(`ringSeg${i}`)),
+        stepStatusText: document.getElementById('stepStatusText'),
+        stepHintText: document.getElementById('stepHintText'),
+        duplicateBanner: document.getElementById('duplicateBanner'),
+        duplicateTitle: document.getElementById('duplicateTitle'),
+        duplicateDetail: document.getElementById('duplicateDetail'),
+        btnDupSkip: document.getElementById('btnDupSkip'),
+        btnDupOverwrite: document.getElementById('btnDupOverwrite'),
+        reticleBox: document.getElementById('reticleBox'),
+        corners: ['cornerTL', 'cornerTR', 'cornerBL', 'cornerBR'].map((id) => document.getElementById(id)),
+        scanLaser: document.getElementById('scanLaser'),
+        photoCrosshair: document.getElementById('photoCrosshair'),
+        standbyOverlay: document.getElementById('standbyOverlay'),
+        standbyTitle: document.getElementById('standbyTitle'),
+        standbySubtitle: document.getElementById('standbySubtitle'),
+        standbyQueueCount: document.getElementById('standbyQueueCount'),
+        btnResumeCamera: document.getElementById('btnResumeCamera'),
+        btnStandbyOpenQueue: document.getElementById('btnStandbyOpenQueue'),
+        barcodeBadge: document.getElementById('barcodeBadge'),
+        barcodeBadgeText: document.getElementById('barcodeBadgeText'),
+        btnClearBarcode: document.getElementById('btnClearBarcode'),
+        btnNext: document.getElementById('btnNext'),
+        btnShutter: document.getElementById('btnShutter'),
+        shutterInnerDot: document.getElementById('shutterInnerDot'),
+        shutterIconScan: document.getElementById('shutterIconScan'),
+        shutterPhotoCounter: document.getElementById('shutterPhotoCounter'),
+        btnAlbum: document.getElementById('btnAlbum'),
+        albumThumbPreview: document.getElementById('albumThumbPreview'),
+        albumIconPlaceholder: document.getElementById('albumIconPlaceholder'),
+        albumCountBadge: document.getElementById('albumCountBadge'),
+        btnQueuePill: document.getElementById('btnQueuePill'),
+        queueCountText: document.getElementById('queueCountText'),
+        toastContainer: document.getElementById('toastContainer'),
+        toastBox: document.getElementById('toastBox'),
+        albumModal: document.getElementById('albumModal'),
+        albumModalSubtitle: document.getElementById('albumModalSubtitle'),
+        albumModalContent: document.getElementById('albumModalContent'),
+        btnCloseAlbumModal: document.getElementById('btnCloseAlbumModal'),
+        manualModal: document.getElementById('manualModal'),
+        btnCloseManualModal: document.getElementById('btnCloseManualModal'),
+        btnCancelManual: document.getElementById('btnCancelManual'),
+        manualBarcodeForm: document.getElementById('manualBarcodeForm'),
+        manualBarcodeInput: document.getElementById('manualBarcodeInput'),
+        queueDrawerBackdrop: document.getElementById('queueDrawerBackdrop'),
+        btnCloseQueueDrawer: document.getElementById('btnCloseQueueDrawer'),
+        drawerSummaryText: document.getElementById('drawerSummaryText'),
+        statTotalItems: document.getElementById('statTotalItems'),
+        statTotalPhotos: document.getElementById('statTotalPhotos'),
+        statPendingCount: document.getElementById('statPendingCount'),
+        statExportedCount: document.getElementById('statExportedCount'),
+        queueListContainer: document.getElementById('queueListContainer'),
+        chkExportAll: document.getElementById('chkExportAll'),
+        btnExportZip: document.getElementById('btnExportZip'),
+        inputBridgeUrl: document.getElementById('inputBridgeUrl'),
+        btnSyncBridge: document.getElementById('btnSyncBridge'),
+        btnClearExported: document.getElementById('btnClearExported'),
+        btnClearAllQueue: document.getElementById('btnClearAllQueue'),
+        confirmModal: document.getElementById('confirmModal'),
+        confirmModalTitle: document.getElementById('confirmModalTitle'),
+        confirmModalMessage: document.getElementById('confirmModalMessage'),
+        btnConfirmCancel: document.getElementById('btnConfirmCancel'),
+        btnConfirmOk: document.getElementById('btnConfirmOk')
+      };
+
+      // =========================================================================
+      // AUDIO FEEDBACK (WEB AUDIO API) & HAPTICS
+      // =========================================================================
+      function ensureAudioContext() {
+        if (!state.audioCtx) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (AudioCtx) {
+            state.audioCtx = new AudioCtx();
+          }
+        }
+        if (state.audioCtx && state.audioCtx.state === 'suspended') {
+          state.audioCtx.resume().catch(() => {});
+        }
+      }
+
+      function playTone(freq, durationMs, type = 'sine', gainPeak = 0.18, delaySec = 0) {
+        if (!state.soundEnabled) return;
+        try {
+          ensureAudioContext();
+          if (!state.audioCtx) return;
+          const now = state.audioCtx.currentTime + delaySec;
+          const osc = state.audioCtx.createOscillator();
+          const gain = state.audioCtx.createGain();
+          osc.type = type;
+          osc.frequency.setValueAtTime(freq, now);
+          gain.gain.setValueAtTime(0.001, now);
+          gain.gain.exponentialRampToValueAtTime(gainPeak, now + 0.01);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + durationMs / 1000);
+          osc.connect(gain);
+          gain.connect(state.audioCtx.destination);
+          osc.start(now);
+          osc.stop(now + durationMs / 1000 + 0.02);
+        } catch (_) {
+          // Ignore audio errors when autoplay policy restricts
+        }
+      }
+
+      function playScanBeep() {
+        playTone(1850, 95, 'triangle', 0.22, 0);
+      }
+
+      function playShutterClick() {
+        playTone(920, 40, 'sine', 0.14, 0);
+        playTone(460, 35, 'triangle', 0.1, 0.03);
+      }
+
+      function playWarningBeep() {
+        playTone(480, 90, 'sawtooth', 0.12, 0);
+        playTone(360, 120, 'sawtooth', 0.12, 0.11);
+      }
+
+      function vibrateDevice(pattern) {
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          try {
+            navigator.vibrate(pattern);
+          } catch (_) {}
+        }
+      }
+
+      // =========================================================================
+      // TOAST HELPER
+      // =========================================================================
+      function showToast(message, variant = 'emerald', durationMs = 2200) {
+        el.toastBox.textContent = message;
+        el.toastBox.className =
+          'px-4 py-2.5 rounded-2xl text-sm font-semibold shadow-2xl backdrop-blur-md text-center max-w-sm border ' +
+          (variant === 'amber'
+            ? 'bg-amber-950/95 border-amber-500/70 text-amber-100'
+            : variant === 'sky'
+            ? 'bg-sky-950/95 border-sky-400/70 text-sky-100'
+            : 'bg-[#064e3b]/95 border-emerald-400/60 text-emerald-50');
+
+        el.toastContainer.classList.remove('opacity-0', '-translate-y-2');
+        el.toastContainer.classList.add('opacity-100', 'translate-y-0');
+
+        clearTimeout(state.toastTimer);
+        state.toastTimer = setTimeout(() => {
+          el.toastContainer.classList.remove('opacity-100', 'translate-y-0');
+          el.toastContainer.classList.add('opacity-0', '-translate-y-2');
+        }, durationMs);
+      }
+
+      function triggerShutterFlash() {
+        el.shutterFlash.classList.remove('flash-active');
+        void el.shutterFlash.offsetWidth;
+        el.shutterFlash.classList.add('flash-active');
+      }
+
+      // =========================================================================
+      // CENTRAL CATALOG CACHE (NON-BLOCKING, TTL 12 HOURS)
+      // =========================================================================
+      function parseCatalogData(raw) {
+        const map = new Map();
+        if (!raw) return map;
+
+        const addEntry = (code, label = true) => {
+          if (code === null || code === undefined) return;
+          const clean = String(code).trim();
+          if (clean) map.set(clean, label || true);
+        };
+
+        if (Array.isArray(raw)) {
+          for (const item of raw) {
+            if (typeof item === 'string' || typeof item === 'number') {
+              addEntry(item, true);
+            } else if (item && typeof item === 'object') {
+              const code = item.barcode || item.code || item.ean || item.upc || item.id;
+              const name = item.name || item.title || item.product_name || true;
+              addEntry(code, name);
+            }
+          }
+        } else if (typeof raw === 'object') {
+          if (Array.isArray(raw.barcodes)) {
+            return parseCatalogData(raw.barcodes);
+          }
+          if (Array.isArray(raw.items)) {
+            return parseCatalogData(raw.items);
+          }
+          for (const [k, v] of Object.entries(raw)) {
+            if (typeof v === 'string') {
+              addEntry(k, v);
+            } else if (v && typeof v === 'object') {
+              addEntry(v.barcode || k, v.name || v.title || true);
+            } else if (v) {
+              addEntry(k, true);
+            }
+          }
+        }
+        return map;
+      }
+
+      function loadCatalogFromCache() {
+        try {
+          const cachedStr = localStorage.getItem(CATALOG_CACHE_KEY);
+          if (!cachedStr) return false;
+          const parsed = JSON.parse(cachedStr);
+          if (!parsed || !parsed.fetchedAt || !parsed.entries) return false;
+
+          state.catalogMap = new Map(parsed.entries);
+          const ageMs = Date.now() - parsed.fetchedAt;
+          const count = state.catalogMap.size;
+          el.catalogStatusText.textContent = `คลังกลาง: ${count.toLocaleString()} รายการ (แคชออฟไลน์)`;
+          return ageMs < CATALOG_TTL_MS;
+        } catch (_) {
+          return false;
+        }
+      }
+
+      function refreshCatalogInBackground() {
+        const isFresh = loadCatalogFromCache();
+        if (isFresh) return;
+
+        fetch(CATALOG_URL, { cache: 'no-store' })
+          .then((res) => {
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            return res.json();
+          })
+          .then((data) => {
+            const map = parseCatalogData(data);
+            state.catalogMap = map;
+            try {
+              localStorage.setItem(
+                CATALOG_CACHE_KEY,
+                JSON.stringify({
+                  fetchedAt: Date.now(),
+                  entries: Array.from(map.entries())
+                })
+              );
+            } catch (_) {
+              // Ignore quota errors
+            }
+            el.catalogStatusText.textContent = `คลังกลาง: ${map.size.toLocaleString()} รายการ (อัปเดตล่าสุด)`;
+          })
+          .catch(() => {
+            if (state.catalogMap.size > 0) {
+              el.catalogStatusText.textContent = `คลังกลาง: ${state.catalogMap.size.toLocaleString()} รายการ (ออฟไลน์)`;
+            } else {
+              el.catalogStatusText.textContent = 'โหมดออฟไลน์ (ยังไม่พบแคชคลังกลาง)';
+            }
+          });
+      }
+
+      async function checkDuplicateBarcode(code) {
+        const inCatalog = state.catalogMap.has(code);
+        const catalogVal = inCatalog ? state.catalogMap.get(code) : null;
+        const catalogName = typeof catalogVal === 'string' ? catalogVal : '';
+        const queueMatch = await db.queue.where('barcode').equals(code).first();
+        const inQueue = Boolean(queueMatch);
+
+        if (!inCatalog && !inQueue) return null;
+        return {
+          source: inCatalog && inQueue ? 'both' : inCatalog ? 'catalog' : 'queue',
+          catalogName
+        };
+      }
+
+      // =========================================================================
+      // IMAGE CAPTURE & RESIZE (MAX 1080PX, JPEG 0.85)
+      // =========================================================================
+      function captureCurrentFrame() {
+        const video = el.video;
+        if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+          return null;
+        }
+
+        const srcW = video.videoWidth;
+        const srcH = video.videoHeight;
+        const scale = Math.min(1, MAX_IMAGE_EDGE / Math.max(srcW, srcH));
+        const targetW = Math.round(srcW * scale);
+        const targetH = Math.round(srcH * scale);
+
+        const canvas = el.canvas;
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d', { willReadFrequently: false });
+        ctx.drawImage(video, 0, 0, targetW, targetH);
+        return canvas.toDataURL('image/jpeg', JPEG_QUALITY);
+      }
+
+      // =========================================================================
+      // BARCODE SCANNER ENGINE (NATIVE BarcodeDetector + ZXING FALLBACK)
+      // =========================================================================
+      async function initScannerEngine() {
+        if ('BarcodeDetector' in window) {
+          try {
+            const available = typeof BarcodeDetector.getSupportedFormats === 'function'
+              ? await BarcodeDetector.getSupportedFormats()
+              : SUPPORTED_FORMATS;
+            const usable = SUPPORTED_FORMATS.filter((fmt) => available.includes(fmt));
+            if (usable.length > 0) {
+              state.nativeDetector = new BarcodeDetector({ formats: usable });
+              state.scannerMode = 'native';
+              el.scannerEngineBadge.textContent = 'NATIVE';
+              return;
+            }
+          } catch (_) {
+            // Fall through to ZXing
+          }
+        }
+
+        if (window.ZXing && window.ZXing.BrowserMultiFormatReader) {
+          try {
+            const hints = new Map();
+            const formats = [
+              window.ZXing.BarcodeFormat.EAN_13,
+              window.ZXing.BarcodeFormat.EAN_8,
+              window.ZXing.BarcodeFormat.UPC_A,
+              window.ZXing.BarcodeFormat.UPC_E,
+              window.ZXing.BarcodeFormat.CODE_128
+            ];
+            hints.set(window.ZXing.DecodeHintType.POSSIBLE_FORMATS, formats);
+            state.zxingReader = new window.ZXing.BrowserMultiFormatReader(hints);
+            state.scannerMode = 'zxing';
+            el.scannerEngineBadge.textContent = 'ZXING';
+            return;
+          } catch (_) {
+            // Fall through
+          }
+        }
+
+        state.scannerMode = 'none';
+        el.scannerEngineBadge.textContent = 'MANUAL';
+      }
+
+      function stopScanLoop() {
+        if (state.scanTimerId) {
+          clearTimeout(state.scanTimerId);
+          state.scanTimerId = null;
+        }
+        state.isScanningFrame = false;
+      }
+
+      function startScanLoop() {
+        stopScanLoop();
+        if (!state.cameraActive || state.barcode !== null || state.pendingDuplicate !== null) {
+          return;
+        }
+        if (state.scannerMode === 'none') return;
+
+        const tick = async () => {
+          if (!state.cameraActive || state.barcode !== null || state.pendingDuplicate !== null) {
+            return;
+          }
+
+          if (!state.isScanningFrame && el.video.readyState >= 2 && el.video.videoWidth > 0) {
+            state.isScanningFrame = true;
+            try {
+              let detectedCode = null;
+
+              if (state.scannerMode === 'native' && state.nativeDetector) {
+                const results = await state.nativeDetector.detect(el.video);
+                if (results && results.length > 0 && results[0].rawValue) {
+                  detectedCode = String(results[0].rawValue).trim();
+                }
+              } else if (state.scannerMode === 'zxing' && state.zxingReader) {
+                detectedCode = decodeFrameWithZXing();
+              }
+
+              if (detectedCode) {
+                const now = Date.now();
+                const inCooldown =
+                  state.skipCooldown.code === detectedCode && now < state.skipCooldown.until;
+                if (!inCooldown) {
+                  state.isScanningFrame = false;
+                  await handleBarcodeDetected(detectedCode);
+                  return;
+                }
+              }
+            } catch (_) {
+              // Ignore transient frame decode errors
+            } finally {
+              state.isScanningFrame = false;
+            }
+          }
+
+          state.scanTimerId = setTimeout(tick, state.scannerMode === 'native' ? 180 : 320);
+        };
+
+        state.scanTimerId = setTimeout(tick, 200);
+      }
+
+      function decodeFrameWithZXing() {
+        try {
+          const video = el.video;
+          const w = Math.min(video.videoWidth, 800);
+          const h = Math.round((video.videoHeight / video.videoWidth) * w);
+          const canvas = el.canvas;
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          ctx.drawImage(video, 0, 0, w, h);
+
+          const luminanceSource = new window.ZXing.HTMLCanvasElementLuminanceSource(canvas);
+          const binaryBitmap = new window.ZXing.BinaryBitmap(
+            new window.ZXing.HybridBinarizer(luminanceSource)
+          );
+          const result = state.zxingReader.reader.decode(binaryBitmap);
+          if (result && typeof result.getText === 'function') {
+            return String(result.getText()).trim();
+          }
+        } catch (_) {
+          // NotFoundException is expected when no barcode is in frame
+        }
+        return null;
+      }
+
+      async function handleBarcodeDetected(code) {
+        const cleanCode = String(code || '').trim();
+        if (!cleanCode) return;
+
+        stopScanLoop();
+
+        // Capture barcode frame immediately paired with barcode number
+        const barcodeImage = captureCurrentFrame();
+        triggerShutterFlash();
+        playScanBeep();
+        vibrateDevice(80);
+
+        const dup = await checkDuplicateBarcode(cleanCode);
+        if (dup) {
+          playWarningBeep();
+          vibrateDevice([70, 50, 70]);
+          state.pendingDuplicate = {
+            barcode: cleanCode,
+            barcodeImage,
+            source: dup.source,
+            catalogName: dup.catalogName
+          };
+          showDuplicateBanner(state.pendingDuplicate);
+          return;
+        }
+
+        acceptBarcode(cleanCode, barcodeImage);
+      }
+
+      function acceptBarcode(code, barcodeImage) {
+        state.pendingDuplicate = null;
+        hideDuplicateBanner();
+        state.barcode = code;
+        state.barcodeImage = barcodeImage;
+        state.photos = [];
+        renderUI();
+      }
+
+      function showDuplicateBanner(dupInfo) {
+        const label =
+          dupInfo.source === 'both'
+            ? 'มีในคลังกลางและในคิวแล้ว'
+            : dupInfo.source === 'queue'
+            ? 'มีในคิวรอซิงก์แล้ว'
+            : 'มีในคลังแล้ว';
+
+        el.duplicateTitle.textContent = label;
+        el.duplicateDetail.textContent = dupInfo.catalogName
+          ? `${dupInfo.barcode} — ${dupInfo.catalogName}`
+          : `บาร์โค้ด: ${dupInfo.barcode}`;
+        el.duplicateBanner.classList.remove('hidden');
+      }
+
+      function hideDuplicateBanner() {
+        el.duplicateBanner.classList.add('hidden');
+      }
+
+      // =========================================================================
+      // CAMERA SESSION MANAGEMENT (SINGLE CAMERA SESSION)
+      // =========================================================================
+      async function startCamera() {
+        if (state.cameraActive && state.stream) {
+          el.standbyOverlay.classList.add('hidden');
+          startScanLoop();
+          return;
+        }
+
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          showStandby('เบราว์เซอร์ไม่รองรับกล้อง', 'กรุณาเปิดผ่าน HTTPS บน Chrome / Safari รุ่นใหม่ หรือใช้ปุ่มกรอกบาร์โค้ดเอง');
+          return;
+        }
+
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: 'environment' },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 }
+            },
+            audio: false
+          });
+
+          state.stream = stream;
+          state.videoTrack = stream.getVideoTracks()[0] || null;
+          state.cameraActive = true;
+          state.torchOn = false;
+
+          el.video.srcObject = stream;
+          await el.video.play();
+
+          // Check torch capability
+          if (state.videoTrack && typeof state.videoTrack.getCapabilities === 'function') {
+            const caps = state.videoTrack.getCapabilities();
+            state.torchSupported = Boolean(caps && caps.torch);
+          } else {
+            state.torchSupported = false;
+          }
+          updateTorchButtonUI();
+
+          el.standbyOverlay.classList.add('hidden');
+          await initScannerEngine();
+          renderUI();
+          startScanLoop();
+        } catch (err) {
+          console.error('Camera start failed:', err);
+          showStandby(
+            'ไม่สามารถเปิดกล้องได้',
+            'กรุณาอนุญาตสิทธิ์การใช้กล้อง หรือกดปุ่มด้านล่างเพื่อลองเปิดใหม่อีกครั้ง'
+          );
+        }
+      }
+
+      function stopCamera() {
+        stopScanLoop();
+
+        if (state.videoTrack && state.torchOn) {
+          try {
+            state.videoTrack.applyConstraints({ advanced: [{ torch: false }] }).catch(() => {});
+          } catch (_) {}
+        }
+
+        if (state.stream) {
+          state.stream.getTracks().forEach((track) => track.stop());
+        }
+
+        state.stream = null;
+        state.videoTrack = null;
+        state.cameraActive = false;
+        state.torchOn = false;
+        state.torchSupported = false;
+        el.video.srcObject = null;
+        updateTorchButtonUI();
+      }
+
+      function showStandby(title = 'พักกล้องแล้ว (โหมดสรุปคิว)', subtitle = 'หยุดสตรีมกล้องเพื่อประหยัดแบตเตอรี่ กดปุ่มด้านล่างเพื่อเปิดกล้องสแกนต่อได้ทันที') {
+        el.standbyTitle.textContent = title;
+        el.standbySubtitle.textContent = subtitle;
+        el.standbyQueueCount.textContent = `${state.queueCount} ชิ้น`;
+        el.standbyOverlay.classList.remove('hidden');
+      }
+
+      async function toggleTorch() {
+        if (!state.cameraActive || !state.videoTrack) {
+          showToast('กรุณาเปิดกล้องก่อนใช้ไฟฉาย', 'amber');
+          return;
+        }
+        if (!state.torchSupported) {
+          showToast('อุปกรณ์นี้ไม่รองรับไฟฉายกล้อง', 'amber');
+          return;
+        }
+        try {
+          const next = !state.torchOn;
+          await state.videoTrack.applyConstraints({ advanced: [{ torch: next }] });
+          state.torchOn = next;
+          updateTorchButtonUI();
+        } catch (_) {
+          showToast('ไม่สามารถควบคุมไฟฉายได้', 'amber');
+        }
+      }
+
+      function updateTorchButtonUI() {
+        if (state.torchOn) {
+          el.btnTorch.className =
+            'w-9 h-9 rounded-xl bg-amber-400 border border-amber-300 text-slate-950 active:scale-95 transition flex items-center justify-center shadow-[0_0_12px_rgba(251,191,36,0.55)]';
+        } else {
+          el.btnTorch.className =
+            'w-9 h-9 rounded-xl bg-[#111f1a]/90 border border-emerald-800/70 text-emerald-200 hover:bg-[#064e3b] active:scale-95 transition flex items-center justify-center';
+        }
+      }
+
+      function updateSoundButtonUI() {
+        if (state.soundEnabled) {
+          el.btnSound.className =
+            'w-9 h-9 rounded-xl bg-[#064e3b] border border-emerald-500/60 text-emerald-200 active:scale-95 transition flex items-center justify-center';
+          el.iconSoundOn.classList.remove('hidden');
+          el.iconSoundOff.classList.add('hidden');
+        } else {
+          el.btnSound.className =
+            'w-9 h-9 rounded-xl bg-[#111f1a]/90 border border-rose-500/40 text-rose-300 active:scale-95 transition flex items-center justify-center';
+          el.iconSoundOn.classList.add('hidden');
+          el.iconSoundOff.classList.remove('hidden');
+        }
+      }
+
+      // =========================================================================
+      // CAPTURE PHOTO, SAVE ITEM & RESET (WITHOUT CLOSING CAMERA)
+      // =========================================================================
+      function handleShutterPress() {
+        ensureAudioContext();
+
+        if (!state.cameraActive) {
+          showToast('กล้องพักอยู่ กด "เปิดกล้องสแกนต่อ" ก่อน', 'amber');
+          return;
+        }
+
+        if (state.pendingDuplicate) {
+          showToast('กรุณาเลือก "ข้าม" หรือ "ถ่ายทับ" ก่อน', 'amber');
+          return;
+        }
+
+        if (state.barcode === null) {
+          showToast('Step 1: เล็งบาร์โค้ดในกรอบ หรือกด "กรอกเอง"', 'sky');
+          return;
+        }
+
+        if (state.photos.length >= MAX_PHOTOS) {
+          playWarningBeep();
+          vibrateDevice([40, 40, 40]);
+          showToast('ถ่ายครบ 5 รูปแล้ว กรุณากด Next → เพื่อบันทึก', 'amber', 2600);
+          return;
+        }
+
+        const photoDataUrl = captureCurrentFrame();
+        if (!photoDataUrl) {
+          showToast('ยังจับภาพไม่สำเร็จ ลองกดอีกครั้ง', 'amber');
+          return;
+        }
+
+        state.photos.push(photoDataUrl);
+        triggerShutterFlash();
+        playShutterClick();
+        vibrateDevice(40);
+        renderUI();
+
+        if (state.photos.length === MAX_PHOTOS) {
+          showToast('ครบ 5/5 รูปแล้ว กด Next → เพื่อบันทึกและสแกนชิ้นถัดไป', 'emerald', 2400);
+        }
+      }
+
+      async function saveCurrentAndReset() {
+        if (state.pendingDuplicate) {
+          showToast('กรุณาเลือก "ข้าม" หรือ "ถ่ายทับ" ก่อนบันทึก', 'amber');
+          return;
+        }
+
+        if (!state.barcode) {
+          showToast('ยังไม่มีบาร์โค้ดให้บันทึก (กด 2 ครั้งติดกันเพื่อพักกล้อง)', 'amber', 2200);
+          return;
+        }
+
+        const record = {
+          barcode: state.barcode,
+          barcodeImage: state.barcodeImage || null,
+          photos: [...state.photos],
+          createdAt: new Date().toISOString(),
+          status: 'pending'
+        };
+
+        try {
+          await db.queue.add(record);
+          await refreshQueueCount();
+          playScanBeep();
+          vibrateDevice([50, 40, 80]);
+          showToast(`✅ บันทึกแล้ว (คิว ${state.queueCount} ชิ้น)`, 'emerald', 2400);
+
+          // Reset to Step 1 while keeping the same camera stream open
+          state.barcode = null;
+          state.barcodeImage = null;
+          state.photos = [];
+          state.pendingDuplicate = null;
+          hideDuplicateBanner();
+          renderUI();
+          startScanLoop();
+        } catch (err) {
+          console.error('Failed to save to IndexedDB:', err);
+          showToast('เกิดข้อผิดพลาดในการบันทึกลง IndexedDB', 'amber');
+        }
+      }
+
+      function handleNextButtonTap() {
+        ensureAudioContext();
+        const now = Date.now();
+
+        if (now - state.lastNextTapTime <= DOUBLE_TAP_WINDOW_MS) {
+          // Double tap within 500ms -> Cancel single tap & Exit camera mode
+          clearTimeout(state.nextTapTimer);
+          state.nextTapTimer = null;
+          state.lastNextTapTime = 0;
+
+          vibrateDevice([40, 40]);
+          stopCamera();
+          showStandby();
+          return;
+        }
+
+        state.lastNextTapTime = now;
+        clearTimeout(state.nextTapTimer);
+        state.nextTapTimer = setTimeout(() => {
+          state.nextTapTimer = null;
+          state.lastNextTapTime = 0;
+          saveCurrentAndReset();
+        }, DOUBLE_TAP_WINDOW_MS);
+      }
+
+      // =========================================================================
+      // UI RENDERING (TOP 6-SLOT BAR + 6-SEGMENT SVG RING + RETICLE + BADGES)
+      // =========================================================================
+      function renderUI() {
+        const hasBarcode = state.barcode !== null;
+        const photoCount = state.photos.length;
+
+        // 1. Update Top 6-Slot Bar
+        // Slot 1 = Blue (#38bdf8), Slots 2-6 = Green (#10b981)
+        el.topSteps.forEach((slotEl, idx) => {
+          if (idx === 0) {
+            if (hasBarcode) {
+              slotEl.className =
+                'h-2 rounded-full bg-sky-400 shadow-[0_0_10px_rgba(56,189,248,0.8)] transition-all duration-200';
+            } else {
+              slotEl.className =
+                'h-2 rounded-full bg-sky-400/75 animate-pulse shadow-[0_0_8px_rgba(56,189,248,0.5)] transition-all duration-200';
+            }
+          } else {
+            const photoIndex = idx; // 1..5
+            if (hasBarcode && photoCount >= photoIndex) {
+              slotEl.className =
+                'h-2 rounded-full bg-emerald-400 shadow-[0_0_10px_rgba(16,185,129,0.75)] transition-all duration-200';
+            } else if (hasBarcode && photoCount + 1 === photoIndex) {
+              slotEl.className =
+                'h-2 rounded-full bg-emerald-500/45 border border-emerald-400/70 animate-pulse transition-all duration-200';
+            } else {
+              slotEl.className =
+                'h-2 rounded-full bg-emerald-950/90 border border-emerald-800/40 transition-all duration-200';
+            }
+          }
+        });
+
+        // 2. Update Top Status Text
+        if (!hasBarcode) {
+          el.stepStatusText.textContent = 'Step 1/6: สแกนบาร์โค้ด';
+          el.stepStatusText.className = 'font-semibold text-sky-300 tracking-wide';
+          el.stepHintText.textContent = 'เล็งบาร์โค้ดให้อยู่ในกรอบ';
+        } else if (photoCount < MAX_PHOTOS) {
+          const currentStep = 2 + photoCount;
+          el.stepStatusText.textContent = `Step ${currentStep}/6: ถ่ายรูป ${photoCount + 1}/${MAX_PHOTOS}`;
+          el.stepStatusText.className = 'font-semibold text-emerald-300 tracking-wide';
+          el.stepHintText.textContent = photoCount === 0
+            ? 'กดชัตเตอร์เพื่อถ่ายรูปสินค้า'
+            : `ถ่ายแล้ว ${photoCount} รูป (กด Next → บันทึกได้ทันที)`;
+        } else {
+          el.stepStatusText.textContent = 'Step 6/6: ถ่ายครบ 5/5 รูปแล้ว';
+          el.stepStatusText.className = 'font-semibold text-emerald-300 tracking-wide';
+          el.stepHintText.textContent = 'กด Next → เพื่อบันทึกและไปชิ้นถัดไป';
+        }
+
+        // 3. Update 6-Segment SVG Shutter Ring (Clockwise from 1 o'clock)
+        // Segment 1 (index 0): 0°-60° (Blue #38bdf8)
+        // Segments 2-6 (indices 1..5): 60°-360° (Green #10b981)
+        el.ringSegs.forEach((seg, idx) => {
+          seg.classList.remove('ring-pulse');
+          if (idx === 0) {
+            seg.setAttribute('stroke', '#38bdf8');
+            if (hasBarcode) {
+              seg.style.filter = 'drop-shadow(0 0 5px rgba(56, 189, 248, 0.85))';
+            } else {
+              seg.classList.add('ring-pulse');
+              seg.style.filter = 'drop-shadow(0 0 4px rgba(56, 189, 248, 0.55))';
+            }
+          } else {
+            const photoIndex = idx; // 1..5
+            if (hasBarcode && photoCount >= photoIndex) {
+              seg.setAttribute('stroke', '#10b981');
+              seg.style.filter = 'drop-shadow(0 0 5px rgba(16, 185, 129, 0.85))';
+            } else if (hasBarcode && photoCount + 1 === photoIndex) {
+              seg.setAttribute('stroke', '#10b981');
+              seg.classList.add('ring-pulse');
+              seg.style.filter = 'none';
+            } else {
+              seg.setAttribute('stroke', '#22342d');
+              seg.style.filter = 'none';
+            }
+          }
+        });
+
+        // 4. Update Shutter Inner Visual
+        if (!hasBarcode) {
+          el.shutterInnerDot.className =
+            'w-12 h-12 rounded-full bg-sky-400/20 border-2 border-sky-400 flex items-center justify-center transition-colors';
+          el.shutterIconScan.classList.remove('hidden');
+          el.shutterPhotoCounter.classList.add('hidden');
+        } else {
+          el.shutterInnerDot.className =
+            'w-12 h-12 rounded-full bg-emerald-500/20 border-2 border-emerald-500 flex items-center justify-center transition-colors';
+          el.shutterIconScan.classList.add('hidden');
+          el.shutterPhotoCounter.classList.remove('hidden');
+          el.shutterPhotoCounter.textContent =
+            photoCount >= MAX_PHOTOS ? '5/5' : `${photoCount + 1}/${MAX_PHOTOS}`;
+        }
+
+        // 5. Update Center Reticle Frame
+        if (!hasBarcode) {
+          el.reticleBox.className =
+            'relative w-72 h-44 sm:w-80 sm:h-48 rounded-2xl transition-all duration-300 flex items-center justify-center';
+          el.corners.forEach((c) => {
+            c.classList.remove('border-emerald-400');
+            c.classList.add('border-sky-400');
+          });
+          el.scanLaser.classList.remove('hidden');
+          el.photoCrosshair.classList.add('hidden');
+        } else {
+          el.reticleBox.className =
+            'relative w-72 h-72 sm:w-80 sm:h-80 rounded-2xl transition-all duration-300 flex items-center justify-center';
+          el.corners.forEach((c) => {
+            c.classList.remove('border-sky-400');
+            c.classList.add('border-emerald-400');
+          });
+          el.scanLaser.classList.add('hidden');
+          el.photoCrosshair.classList.remove('hidden');
+        }
+
+        // 6. Update Barcode Badge
+        if (hasBarcode) {
+          el.barcodeBadgeText.textContent = state.barcode;
+          el.barcodeBadge.classList.remove('hidden');
+        } else {
+          el.barcodeBadge.classList.add('hidden');
+        }
+
+        // 7. Update Album Button & Badge
+        el.albumCountBadge.textContent = String(photoCount);
+        const latestThumb =
+          photoCount > 0 ? state.photos[photoCount - 1] : state.barcodeImage;
+        if (latestThumb) {
+          el.albumThumbPreview.src = latestThumb;
+          el.albumThumbPreview.classList.remove('hidden');
+          el.albumIconPlaceholder.classList.add('hidden');
+        } else {
+          el.albumThumbPreview.classList.add('hidden');
+          el.albumIconPlaceholder.classList.remove('hidden');
+        }
+      }
+
+      // =========================================================================
+      // CURRENT ITEM ALBUM MODAL
+      // =========================================================================
+      function openAlbumModal() {
+        renderAlbumModalContent();
+        el.albumModal.classList.remove('hidden');
+      }
+
+      function closeAlbumModal() {
+        el.albumModal.classList.add('hidden');
+      }
+
+      function renderAlbumModalContent() {
+        el.albumModalSubtitle.textContent = state.barcode
+          ? `บาร์โค้ด: ${state.barcode} • รูปสินค้า ${state.photos.length}/${MAX_PHOTOS}`
+          : 'ยังไม่ได้สแกนบาร์โค้ด';
+
+        if (!state.barcode && state.photos.length === 0) {
+          el.albumModalContent.innerHTML =
+            '<div class="py-10 text-center text-sm text-emerald-300/70">ยังไม่มีภาพในชิ้นปัจจุบัน กรุณาสแกนบาร์โค้ดก่อน</div>';
+          return;
+        }
+
+        let html = '';
+
+        // Barcode image card
+        html += '<div>';
+        html += '<div class="text-xs font-bold text-sky-300 mb-2 flex items-center justify-between">';
+        html += '<span>ภาพบาร์โค้ด (Step 1)</span>';
+        html += '<button type="button" data-action="reset-barcode" class="text-[11px] text-rose-300 hover:underline">สแกนบาร์โค้ดใหม่</button>';
+        html += '</div>';
+        if (state.barcodeImage) {
+          html += `
+            <div class="relative rounded-2xl overflow-hidden border border-sky-500/40 bg-[#0b1411]">
+              <img src="${state.barcodeImage}" alt="ภาพบาร์โค้ด" class="w-full h-40 object-cover" />
+              <span class="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-black/75 text-sky-200 font-mono text-xs">${escapeHtml(state.barcode)}</span>
+            </div>
+          `;
+        } else {
+          html += `<div class="p-3 rounded-xl bg-[#0b1411] border border-sky-800/50 text-xs text-sky-200/80 font-mono">บาร์โค้ด: ${escapeHtml(state.barcode)} (ไม่มีภาพเฟรม)</div>`;
+        }
+        html += '</div>';
+
+        // Product photos 1-5
+        html += '<div>';
+        html += `<div class="text-xs font-bold text-emerald-300 mb-2">ภาพสินค้า (${state.photos.length}/${MAX_PHOTOS})</div>`;
+        if (state.photos.length === 0) {
+          html += '<div class="p-4 rounded-xl bg-[#0b1411] border border-emerald-900/60 text-center text-xs text-emerald-300/60">ยังไม่ได้ถ่ายภาพสินค้า</div>';
+        } else {
+          html += '<div class="grid grid-cols-2 gap-2.5">';
+          state.photos.forEach((imgSrc, idx) => {
+            html += `
+              <div class="relative rounded-2xl overflow-hidden border border-emerald-700/60 bg-[#0b1411]">
+                <img src="${imgSrc}" alt="รูปสินค้า ${idx + 1}" class="w-full h-36 object-cover" />
+                <span class="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/70 text-emerald-200 text-[11px] font-bold">#${idx + 1}</span>
+                <button
+                  type="button"
+                  data-delete-photo="${idx}"
+                  class="absolute top-2 right-2 w-7 h-7 rounded-full bg-rose-600/90 text-white text-xs font-bold flex items-center justify-center shadow"
+                  title="ลบรูปนี้"
+                >
+                  ✕
+                </button>
+              </div>
+            `;
+          });
+          html += '</div>';
+        }
+        html += '</div>';
+
+        el.albumModalContent.innerHTML = html;
+      }
+
+      // =========================================================================
+      // QUEUE DRAWER (INDEXEDDB READY TO SYNC, JSZIP EXPORT & SYNC BRIDGE)
+      // =========================================================================
+      function countItemImages(item) {
+        const productCount = Array.isArray(item.photos) ? item.photos.length : 0;
+        return (item.barcodeImage ? 1 : 0) + productCount;
+      }
+
+      async function refreshQueueCount() {
+        try {
+          const items = await db.queue.toArray();
+          state.queueCount = items.length;
+          state.pendingCount = items.filter((it) => (it.status || 'pending') !== 'exported').length;
+          state.exportedCount = items.length - state.pendingCount;
+        } catch (_) {
+          state.queueCount = 0;
+          state.pendingCount = 0;
+          state.exportedCount = 0;
+        }
+        el.queueCountText.textContent = String(state.pendingCount);
+        el.standbyQueueCount.textContent = `${state.queueCount} ชิ้น (รอส่ง ${state.pendingCount})`;
+      }
+
+      async function openQueueDrawer() {
+        el.inputBridgeUrl.value = localStorage.getItem(BRIDGE_URL_KEY) || DEFAULT_BRIDGE_URL;
+        await renderQueueDrawerList();
+        el.queueDrawerBackdrop.classList.remove('hidden');
+      }
+
+      function closeQueueDrawer() {
+        el.queueDrawerBackdrop.classList.add('hidden');
+      }
+
+      async function renderQueueDrawerList() {
+        const items = await db.queue.orderBy('id').reverse().toArray();
+        const totalItems = items.length;
+        const totalPhotos = items.reduce((sum, it) => sum + countItemImages(it), 0);
+        const pendingCount = items.filter((it) => (it.status || 'pending') !== 'exported').length;
+        const exportedCount = totalItems - pendingCount;
+
+        state.queueCount = totalItems;
+        state.pendingCount = pendingCount;
+        state.exportedCount = exportedCount;
+
+        el.queueCountText.textContent = String(pendingCount);
+        el.standbyQueueCount.textContent = `${totalItems} ชิ้น (รอส่ง ${pendingCount})`;
+        el.drawerSummaryText.textContent = `${totalItems} ชิ้น • ${totalPhotos} รูป (รอส่ง ${pendingCount} / ส่งออกแล้ว ${exportedCount})`;
+        el.statTotalItems.textContent = String(totalItems);
+        el.statTotalPhotos.textContent = String(totalPhotos);
+        el.statPendingCount.textContent = String(pendingCount);
+        el.statExportedCount.textContent = String(exportedCount);
+
+        const exportTargetCount = el.chkExportAll.checked ? totalItems : pendingCount;
+        el.btnExportZip.disabled = state.isExporting || totalItems === 0;
+        el.btnSyncBridge.disabled = state.isExporting || totalItems === 0;
+        el.btnClearExported.disabled = exportedCount === 0;
+        el.btnClearAllQueue.disabled = totalItems === 0;
+        el.btnExportZip.innerHTML = state.isExporting
+          ? '<span>⏳ กำลังสร้างไฟล์ .zip...</span>'
+          : `<span>📦 Export .zip เข้า Studio (${exportTargetCount} ชิ้น)</span>`;
+
+        if (items.length === 0) {
+          el.queueListContainer.innerHTML =
+            '<div class="py-10 text-center text-sm text-emerald-300/65">ยังไม่มีรายการในคิว</div>';
+          return;
+        }
+
+        const html = items
+          .map((item) => {
+            const photos = Array.isArray(item.photos) ? item.photos : [];
+            const isExported = item.status === 'exported';
+            const statusBadge = isExported
+              ? '<span class="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[10px] font-bold uppercase tracking-wide">exported</span>'
+              : '<span class="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[10px] font-bold uppercase tracking-wide">pending</span>';
+            const dateTimeStr = formatDateTime(item.createdAt);
+
+            let thumbsHtml = '';
+            if (item.barcodeImage) {
+              thumbsHtml += `
+                <div class="relative w-12 h-12 rounded-lg overflow-hidden border border-sky-400/60 bg-[#111f1a] shrink-0">
+                  <img src="${item.barcodeImage}" alt="barcode" class="w-full h-full object-cover" />
+                  <span class="absolute bottom-0 inset-x-0 bg-sky-950/85 text-sky-200 text-[8px] font-bold text-center leading-tight py-0.5">BC</span>
+                </div>
+              `;
+            }
+            photos.forEach((src, pIdx) => {
+              thumbsHtml += `
+                <div class="relative w-12 h-12 rounded-lg overflow-hidden border border-emerald-700/60 bg-[#111f1a] shrink-0">
+                  <img src="${src}" alt="photo ${pIdx + 1}" class="w-full h-full object-cover" />
+                  <span class="absolute bottom-0 right-0 px-1 bg-black/75 text-emerald-200 text-[8px] font-bold rounded-tl">${pIdx + 1}</span>
+                </div>
+              `;
+            });
+            if (!thumbsHtml) {
+              thumbsHtml = '<span class="text-[11px] text-emerald-400/50">ไม่มีภาพแนบ</span>';
+            }
+
+            return `
+              <div class="p-3 rounded-2xl bg-[#0b1411] border ${isExported ? 'border-emerald-800/55 opacity-85' : 'border-emerald-700/75'} space-y-2">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <span class="font-mono text-sm font-bold text-emerald-50 truncate">${escapeHtml(item.barcode)}</span>
+                      ${statusBadge}
+                    </div>
+                    <div class="text-[11px] text-emerald-300/70 mt-0.5">
+                      ${dateTimeStr} • รูปทั้งหมด ${countItemImages(item)} รูป
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-delete-queue-id="${item.id}"
+                    class="px-2.5 py-1.5 rounded-xl bg-rose-950/80 border border-rose-500/40 text-rose-200 text-xs font-semibold active:scale-95 transition shrink-0"
+                  >
+                    ลบ
+                  </button>
+                </div>
+                <div class="flex items-center gap-1.5 overflow-x-auto thin-scroll pb-0.5">
+                  ${thumbsHtml}
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+
+        el.queueListContainer.innerHTML = html;
+      }
+
+      // =========================================================================
+      // EXPORT .ZIP (JSZIP) & SYNC BRIDGE
+      // =========================================================================
+      function dataUrlToBase64(dataUrl) {
+        if (!dataUrl || typeof dataUrl !== 'string') return null;
+        const commaIdx = dataUrl.indexOf(',');
+        return commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+      }
+
+      function formatZipTimestamp(date = new Date()) {
+        const pad = (n) => String(n).padStart(2, '0');
+        return (
+          `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}_` +
+          `${pad(date.getHours())}${pad(date.getMinutes())}`
+        );
+      }
+
+      function sanitizeBarcodeForFilename(barcode) {
+        const cleaned = String(barcode || 'unknown').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+        return cleaned || 'unknown';
+      }
+
+      async function getTargetExportItems() {
+        const allItems = await db.queue.orderBy('id').toArray();
+        if (el.chkExportAll.checked) {
+          return allItems;
+        }
+        return allItems.filter((it) => (it.status || 'pending') !== 'exported');
+      }
+
+      async function exportQueueAsZip() {
+        if (state.isExporting) return;
+
+        if (typeof window.JSZip === 'undefined') {
+          showToast('ยังไม่พบไลบรารี JSZip กรุณาเชื่อมต่อเน็ตเพื่อโหลดก่อนใช้งานออฟไลน์', 'amber', 3000);
+          return;
+        }
+
+        const targetItems = await getTargetExportItems();
+        if (targetItems.length === 0) {
+          if (state.queueCount > 0) {
+            showToast('ไม่มีรายการค้างส่ง — ติ๊ก "Export ทั้งหมด" หากต้องการโหลดซ้ำ', 'amber', 2800);
+          } else {
+            showToast('ไม่มีรายการในคิวสำหรับ Export', 'amber', 2200);
+          }
+          return;
+        }
+
+        state.isExporting = true;
+        await renderQueueDrawerList();
+
+        try {
+          const zip = new window.JSZip();
+          const photosFolder = zip.folder('photos');
+          const exportedAt = new Date().toISOString();
+          const seenBarcodes = new Map();
+          const manifestItems = [];
+
+          for (const item of targetItems) {
+            const rawBarcode = String(item.barcode || '').trim();
+            const safeBase = sanitizeBarcodeForFilename(rawBarcode);
+            const seenCount = (seenBarcodes.get(safeBase) || 0) + 1;
+            seenBarcodes.set(safeBase, seenCount);
+            const filePrefix = seenCount === 1 ? safeBase : `${safeBase}_${seenCount}`;
+
+            let barcodeImagePath = null;
+            if (item.barcodeImage) {
+              const b64 = dataUrlToBase64(item.barcodeImage);
+              if (b64) {
+                const fileName = `${filePrefix}_barcode.jpg`;
+                photosFolder.file(fileName, b64, { base64: true });
+                barcodeImagePath = `photos/${fileName}`;
+              }
+            }
+
+            const photoPaths = [];
+            const photos = Array.isArray(item.photos) ? item.photos : [];
+            photos.forEach((photoDataUrl, idx) => {
+              const b64 = dataUrlToBase64(photoDataUrl);
+              if (b64) {
+                const fileName = `${filePrefix}_${idx + 1}.jpg`;
+                photosFolder.file(fileName, b64, { base64: true });
+                photoPaths.push(`photos/${fileName}`);
+              }
+            });
+
+            manifestItems.push({
+              barcode: rawBarcode,
+              code: rawBarcode,
+              capturedAt: item.createdAt || exportedAt,
+              barcodeImage: barcodeImagePath,
+              photos: photoPaths
+            });
+          }
+
+          const batchManifest = {
+            exportedAt,
+            totalItems: manifestItems.length,
+            items: manifestItems
+          };
+
+          zip.file('batch_manifest.json', JSON.stringify(batchManifest, null, 2));
+
+          const zipBlob = await zip.generateAsync({
+            type: 'blob',
+            compression: 'DEFLATE',
+            compressionOptions: { level: 6 }
+          });
+
+          const zipFilename = `kitchsync_field_${formatZipTimestamp(new Date())}.zip`;
+          const downloadUrl = URL.createObjectURL(zipBlob);
+          const link = document.createElement('a');
+          link.href = downloadUrl;
+          link.download = zipFilename;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(downloadUrl), 4000);
+
+          // Update exported items' status in IndexedDB to 'exported' (keep records for re-download)
+          await db.transaction('rw', db.queue, async () => {
+            for (const item of targetItems) {
+              await db.queue.update(item.id, { status: 'exported' });
+            }
+          });
+
+          playScanBeep();
+          vibrateDevice([40, 40, 60]);
+          showToast(`📦 สร้างไฟล์ ${zipFilename} สำเร็จ (${manifestItems.length} ชิ้น)`, 'emerald', 3200);
+        } catch (err) {
+          console.error('Export .zip failed:', err);
+          showToast('เกิดข้อผิดพลาดระหว่างสร้างไฟล์ .zip', 'amber', 3000);
+        } finally {
+          state.isExporting = false;
+          await renderQueueDrawerList();
+        }
+      }
+
+      async function sendQueueToSyncBridge() {
+        if (state.isExporting) return;
+
+        const rawUrl = (el.inputBridgeUrl.value || '').trim() || DEFAULT_BRIDGE_URL;
+        const cleanBaseUrl = rawUrl.replace(/\/+$/, '');
+        localStorage.setItem(BRIDGE_URL_KEY, cleanBaseUrl);
+        el.inputBridgeUrl.value = cleanBaseUrl;
+
+        const targetItems = await getTargetExportItems();
+        if (targetItems.length === 0) {
+          if (state.queueCount > 0) {
+            showToast('ไม่มีรายการค้างส่ง — ติ๊ก "Export ทั้งหมด" หากต้องการส่งซ้ำ', 'amber', 2600);
+          } else {
+            showToast('ไม่มีรายการในคิวสำหรับส่ง', 'amber', 2200);
+          }
+          return;
+        }
+
+        state.isExporting = true;
+        el.btnSyncBridge.disabled = true;
+        el.btnSyncBridge.textContent = '⏳ กำลังส่งเข้า Sync Bridge...';
+
+        try {
+          const payload = {
+            exportedAt: new Date().toISOString(),
+            totalItems: targetItems.length,
+            items: targetItems.map((item) => ({
+              barcode: item.barcode,
+              code: item.barcode,
+              capturedAt: item.createdAt,
+              barcodeImage: item.barcodeImage || null,
+              photos: Array.isArray(item.photos) ? item.photos : []
+            }))
+          };
+
+          const response = await fetch(`${cleanBaseUrl}/api/field-queue`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+          }
+
+          await db.transaction('rw', db.queue, async () => {
+            for (const item of targetItems) {
+              await db.queue.update(item.id, { status: 'exported' });
+            }
+          });
+
+          playScanBeep();
+          vibrateDevice([50, 40, 60]);
+          showToast(`🚀 ส่งเข้า Sync Bridge สำเร็จ (${targetItems.length} ชิ้น)`, 'emerald', 3000);
+        } catch (err) {
+          console.warn('Sync Bridge connection failed:', err);
+          playWarningBeep();
+          showToast(
+            'ไม่สามารถเชื่อมต่อ Sync Bridge ได้ — กรุณาใช้ปุ่ม "📦 Export .zip เข้า Studio" แทน',
+            'amber',
+            4000
+          );
+        } finally {
+          state.isExporting = false;
+          el.btnSyncBridge.textContent = '🚀 ส่งตรง Sync Bridge (ขั้นสูง)';
+          await renderQueueDrawerList();
+        }
+      }
+
+      // =========================================================================
+      // CONFIRM DIALOG & QUEUE CLEANUP
+      // =========================================================================
+      function openConfirmModal(title, message, onConfirm) {
+        el.confirmModalTitle.textContent = title;
+        el.confirmModalMessage.textContent = message;
+        state.pendingConfirmAction = onConfirm;
+        el.confirmModal.classList.remove('hidden');
+      }
+
+      function closeConfirmModal() {
+        state.pendingConfirmAction = null;
+        el.confirmModal.classList.add('hidden');
+      }
+
+      // =========================================================================
+      // UTILITIES
+      // =========================================================================
+      function escapeHtml(str) {
+        return String(str || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function formatDateTime(iso) {
+        try {
+          const d = new Date(iso);
+          return d.toLocaleString('th-TH', {
+            day: '2-digit',
+            month: '2-digit',
+            year: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit'
+          });
+        } catch (_) {
+          return '';
+        }
+      }
+
+      // =========================================================================
+      // EVENT LISTENERS
+      // =========================================================================
+      el.btnTorch.addEventListener('click', toggleTorch);
+
+      el.btnSound.addEventListener('click', () => {
+        state.soundEnabled = !state.soundEnabled;
+        localStorage.setItem(SOUND_PREF_KEY, String(state.soundEnabled));
+        updateSoundButtonUI();
+        if (state.soundEnabled) {
+          ensureAudioContext();
+          playScanBeep();
+        }
+      });
+
+      el.btnShutter.addEventListener('click', handleShutterPress);
+      el.btnNext.addEventListener('click', handleNextButtonTap);
+
+      el.btnClearBarcode.addEventListener('click', () => {
+        state.barcode = null;
+        state.barcodeImage = null;
+        state.photos = [];
+        state.pendingDuplicate = null;
+        hideDuplicateBanner();
+        renderUI();
+        startScanLoop();
+        showToast('รีเซ็ตกลับ Step 1 เพื่อสแกนใหม่', 'sky', 1600);
+      });
+
+      // Duplicate Banner Actions
+      el.btnDupSkip.addEventListener('click', () => {
+        if (state.pendingDuplicate) {
+          state.skipCooldown = {
+            code: state.pendingDuplicate.barcode,
+            until: Date.now() + 2500
+          };
+        }
+        state.pendingDuplicate = null;
+        hideDuplicateBanner();
+        showToast('ข้ามรายการซ้ำแล้ว สแกนชิ้นถัดไปได้เลย', 'sky', 1800);
+        startScanLoop();
+      });
+
+      el.btnDupOverwrite.addEventListener('click', () => {
+        if (!state.pendingDuplicate) return;
+        const { barcode, barcodeImage } = state.pendingDuplicate;
+        acceptBarcode(barcode, barcodeImage);
+        showToast('โหมดถ่ายทับ — พร้อมถ่ายรูป 1/5', 'emerald', 1800);
+      });
+
+      // Manual Barcode Modal
+      el.btnManualBarcode.addEventListener('click', () => {
+        ensureAudioContext();
+        el.manualBarcodeInput.value = '';
+        el.manualModal.classList.remove('hidden');
+        setTimeout(() => el.manualBarcodeInput.focus(), 60);
+      });
+
+      const closeManualModal = () => el.manualModal.classList.add('hidden');
+      el.btnCloseManualModal.addEventListener('click', closeManualModal);
+      el.btnCancelManual.addEventListener('click', closeManualModal);
+      el.manualModal.addEventListener('click', (e) => {
+        if (e.target === el.manualModal) closeManualModal();
+      });
+
+      el.manualBarcodeForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const code = el.manualBarcodeInput.value.trim();
+        if (!code) return;
+        closeManualModal();
+        await handleBarcodeDetected(code);
+      });
+
+      // Album Modal
+      el.btnAlbum.addEventListener('click', openAlbumModal);
+      el.btnCloseAlbumModal.addEventListener('click', closeAlbumModal);
+      el.albumModal.addEventListener('click', (e) => {
+        if (e.target === el.albumModal) closeAlbumModal();
+      });
+
+      el.albumModalContent.addEventListener('click', (e) => {
+        const delBtn = e.target.closest('[data-delete-photo]');
+        if (delBtn) {
+          const idx = Number(delBtn.getAttribute('data-delete-photo'));
+          if (!Number.isNaN(idx) && idx >= 0 && idx < state.photos.length) {
+            state.photos.splice(idx, 1);
+            renderUI();
+            renderAlbumModalContent();
+          }
+          return;
+        }
+        const resetBtn = e.target.closest('[data-action="reset-barcode"]');
+        if (resetBtn) {
+          state.barcode = null;
+          state.barcodeImage = null;
+          state.photos = [];
+          closeAlbumModal();
+          renderUI();
+          startScanLoop();
+        }
+      });
+
+      // Queue Drawer
+      el.btnQueuePill.addEventListener('click', openQueueDrawer);
+      el.btnStandbyOpenQueue.addEventListener('click', openQueueDrawer);
+      el.btnCloseQueueDrawer.addEventListener('click', closeQueueDrawer);
+      el.queueDrawerBackdrop.addEventListener('click', (e) => {
+        if (e.target === el.queueDrawerBackdrop) closeQueueDrawer();
+      });
+
+      el.queueListContainer.addEventListener('click', async (e) => {
+        const delBtn = e.target.closest('[data-delete-queue-id]');
+        if (!delBtn) return;
+        const id = Number(delBtn.getAttribute('data-delete-queue-id'));
+        if (!Number.isNaN(id)) {
+          await db.queue.delete(id);
+          await renderQueueDrawerList();
+          showToast('ลบรายการออกจากคิวแล้ว', 'amber', 1500);
+        }
+      });
+
+      el.chkExportAll.addEventListener('change', () => {
+        renderQueueDrawerList();
+      });
+
+      el.btnExportZip.addEventListener('click', exportQueueAsZip);
+
+      el.inputBridgeUrl.addEventListener('change', () => {
+        const cleaned = (el.inputBridgeUrl.value || '').trim().replace(/\/+$/, '') || DEFAULT_BRIDGE_URL;
+        el.inputBridgeUrl.value = cleaned;
+        localStorage.setItem(BRIDGE_URL_KEY, cleaned);
+      });
+
+      el.btnSyncBridge.addEventListener('click', sendQueueToSyncBridge);
+
+      el.btnClearExported.addEventListener('click', () => {
+        if (state.exportedCount === 0) return;
+        openConfirmModal(
+          'ล้างรายการที่ Export แล้ว',
+          `ต้องการลบรายการที่มีสถานะ exported จำนวน ${state.exportedCount} ชิ้นออกจากเครื่องใช่หรือไม่?`,
+          async () => {
+            await db.queue.where('status').equals('exported').delete();
+            await renderQueueDrawerList();
+            showToast('🧹 ล้างรายการที่ Export แล้วเรียบร้อย', 'emerald', 2000);
+          }
+        );
+      });
+
+      el.btnClearAllQueue.addEventListener('click', () => {
+        if (state.queueCount === 0) return;
+        openConfirmModal(
+          'ล้างคิวทั้งหมด',
+          `คำเตือน: การดำเนินการนี้จะลบรายการทั้งหมด ${state.queueCount} ชิ้น (รวมรายการที่ยังไม่ได้ Export) ออกจาก IndexedDB ถาวร ยืนยันหรือไม่?`,
+          async () => {
+            await db.queue.clear();
+            await renderQueueDrawerList();
+            showToast('🗑️ ล้างคิวทั้งหมดเรียบร้อยแล้ว', 'amber', 2200);
+          }
+        );
+      });
+
+      el.btnConfirmCancel.addEventListener('click', closeConfirmModal);
+      el.confirmModal.addEventListener('click', (e) => {
+        if (e.target === el.confirmModal) closeConfirmModal();
+      });
+      el.btnConfirmOk.addEventListener('click', async () => {
+        const action = state.pendingConfirmAction;
+        closeConfirmModal();
+        if (typeof action === 'function') {
+          await action();
+        }
+      });
+
+      // Resume Camera from Standby
+      el.btnResumeCamera.addEventListener('click', () => {
+        ensureAudioContext();
+        startCamera();
+      });
+
+      // =========================================================================
+      // SERVICE WORKER REGISTRATION & INITIALIZATION
+      // =========================================================================
+      function registerServiceWorker() {
+        if ('serviceWorker' in navigator) {
+          navigator.serviceWorker.register('./sw.js').catch((err) => {
+            console.warn('SW registration skipped:', err);
+          });
+        }
+      }
+
+      async function boot() {
+        updateSoundButtonUI();
+        renderUI();
+        await refreshQueueCount();
+        refreshCatalogInBackground();
+        registerServiceWorker();
+        await startCamera();
+      }
+
+      boot();
+    })();
+  </script>
+</body>
+</html>
